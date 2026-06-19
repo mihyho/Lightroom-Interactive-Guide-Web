@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>효과 보정 - 라룸 학습 사이트</title>
+    <link rel="stylesheet" href="common.css">
+    <script src="common.js" defer></script>
+</head>
+<body>
+    <div class="preview-section">
+        <canvas id="preview-canvas" aria-label="보정 프리뷰 캔버스"></canvas>
+        <img id="target-image" crossorigin="anonymous" src="https://images.unsplash.com/photo-1501785888041-af3ef285b470?q=80&w=1000&auto=format&fit=crop" alt="보정 프리뷰" style="display:none;">
+    </div>
+
+    <div class="control-section">
+        <h2>효과 보정</h2>
+
+
+        <div class="slider-group">
+            <div class="slider-header">
+                <span>명료도 (Clarity)</span>
+                <span id="val-clarity">0</span>
+            </div>
+            <div class="slider-desc">중간 주파수 대비를 조절해 윤곽과 입체감을 강조합니다.</div>
+            <input type="range" id="clarity" min="0" max="200" value="100">
+        </div>
+
+        <div class="slider-group">
+            <div class="slider-header">
+                <span>텍스쳐 (Texture)</span>
+                <span id="val-texture">0</span>
+            </div>
+            <div class="slider-desc">고주파 디테일을 선택적으로 강화/완화합니다.</div>
+            <input type="range" id="texture" min="-100" max="100" value="0">
+        </div>
+
+        <div class="slider-group">
+            <div class="slider-header">
+                <span>디헤이즈 (Dehaze)</span>
+                <span id="val-dehaze">0</span>
+            </div>
+            <div class="slider-desc">안개/헤이즈를 제거해 전역 대비와 색 농도를 증가시킵니다.</div>
+            <input type="range" id="dehaze" min="-100" max="100" value="0">
+        </div>
+
+        <div class="slider-group">
+            <div class="slider-header">
+                <span>그레인 (Grain)</span>
+                <span id="val-grain">0</span>
+            </div>
+            <div class="slider-desc">필름 느낌의 노이즈를 픽셀 단위로 추가합니다.</div>
+            <input type="range" id="grain" min="0" max="100" value="0">
+        </div>
+
+        <div class="slider-group">
+            <div class="slider-header">
+                <span>세피아 (Sepia)</span>
+                <span id="val-sepia">0</span>
+            </div>
+            <div class="slider-desc">따뜻한 빈티지 톤을 추가합니다.</div>
+            <input type="range" id="sepia" min="0" max="100" value="0">
+        </div>
+
+        <div class="slider-group">
+            <div class="slider-header">
+                <span>비네팅 (Vignette)</span>
+                <span id="val-vignette">0</span>
+            </div>
+            <div class="slider-desc">중심에서 가장자리로 갈수록 밝기를 조절하는 레디얼 마스크입니다. 양수는 모서리 어둡게.</div>
+            <input type="range" id="vignette" min="-100" max="100" value="0">
+        </div>
+
+        <button class="reset-btn" id="reset-btn">초기화 (Reset)</button>
+        <a href="index.html" class="back-link" aria-label="시작화면으로 돌아가기">← 시작화면으로 돌아가기</a>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('preview-canvas');
+        const img = document.getElementById('target-image');
+        const ctx = canvas.getContext('2d');
+
+        const clarity = document.getElementById('clarity');
+        const texture = document.getElementById('texture');
+        const dehaze = document.getElementById('dehaze');
+        const grain = document.getElementById('grain');
+        const sepia = document.getElementById('sepia');
+        const vignette = document.getElementById('vignette');
+        const resetBtn = document.getElementById('reset-btn');
+
+        const valClarity = document.getElementById('val-clarity');
+        const valTexture = document.getElementById('val-texture');
+        const valDehaze = document.getElementById('val-dehaze');
+        const valGrain = document.getElementById('val-grain');
+        const valSepia = document.getElementById('val-sepia');
+        const valVignette = document.getElementById('val-vignette');
+
+        let originalImageData = null;
+        let blurredClarity = null;
+        let blurredTexture = null;
+        let grainCanvas = null; // offscreen grain texture
+        let procCanvas = null;
+        let procCtx = null;
+        let procWidth = 0;
+        let procHeight = 0;
+
+        function drawSourceToCanvas() {
+            try {
+                const w = img.naturalWidth;
+                const h = img.naturalHeight;
+                // visible canvas remains original size
+                canvas.width = w;
+                canvas.height = h;
+                canvas.style.width = w + 'px';
+                canvas.style.height = h + 'px';
+
+                // processing scale (fixed to 100%)
+                const scale = 1;
+
+                procWidth = Math.max(1, Math.floor(w * scale));
+                procHeight = Math.max(1, Math.floor(h * scale));
+
+                procCanvas = document.createElement('canvas');
+                procCanvas.width = procWidth;
+                procCanvas.height = procHeight;
+                procCtx = procCanvas.getContext('2d');
+                procCtx.setTransform(1,0,0,1,0,0);
+                // draw scaled image into processing canvas
+                procCtx.drawImage(img, 0, 0, procWidth, procHeight);
+                originalImageData = procCtx.getImageData(0, 0, procWidth, procHeight);
+
+                // Cache blurred versions for performance
+                blurredClarity = gaussianBlur(originalImageData.data, procWidth, procHeight, 3);
+                blurredTexture = gaussianBlur(originalImageData.data, procWidth, procHeight, 1);
+
+                // generate grain texture at processing resolution
+                grainCanvas = document.createElement('canvas');
+                grainCanvas.width = procWidth;
+                grainCanvas.height = procHeight;
+                const gctx = grainCanvas.getContext('2d');
+                const gImg = gctx.createImageData(procWidth, procHeight);
+                const gdata = gImg.data;
+                for (let i = 0; i < procWidth * procHeight; i++) {
+                    const v = Math.floor(Math.random() * 256); // 0..255
+                    const j = i * 4;
+                    gdata[j] = v;
+                    gdata[j+1] = v;
+                    gdata[j+2] = v;
+                    gdata[j+3] = 255;
+                }
+                gctx.putImageData(gImg, 0, 0);
+            } catch (e) {
+                console.error('drawSourceToCanvas failed (likely CORS):', e);
+                originalImageData = null;
+                // Fallback: draw to visible canvas at least
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            }
+        }
+
+        // separable Gaussian blur (sigma > 0)
+        function gaussianBlur(data, w, h, sigma) {
+            if (sigma <= 0) return new Uint8ClampedArray(data);
+            const k = Math.ceil(sigma * 3);
+            const ks = k * 2 + 1;
+            const kernel = new Float32Array(ks);
+            const sigma2 = sigma * sigma;
+            let sum = 0;
+            for (let i = -k; i <= k; i++) {
+                const v = Math.exp(-(i * i) / (2 * sigma2));
+                kernel[i + k] = v;
+                sum += v;
+            }
+            for (let i = 0; i < ks; i++) kernel[i] /= sum;
+
+            const tmp = new Float32Array(w * h * 4);
+            const out = new Uint8ClampedArray(w * h * 4);
+
+            // horizontal pass
+            for (let y = 0; y < h; y++) {
+                for (let x = 0; x < w; x++) {
+                    for (let c = 0; c < 4; c++) {
+                        let acc = 0;
+                        for (let j = -k; j <= k; j++) {
+                            let xx = x + j;
+                            if (xx < 0) xx = 0;
+                            else if (xx >= w) xx = w - 1;
+                            acc += data[(y * w + xx) * 4 + c] * kernel[j + k];
+                        }
+                        tmp[(y * w + x) * 4 + c] = acc;
+                    }
+                }
+            }
+
+            // vertical pass
+            for (let y = 0; y < h; y++) {
+                for (let x = 0; x < w; x++) {
+                    for (let c = 0; c < 4; c++) {
+                        let acc = 0;
+                        for (let j = -k; j <= k; j++) {
+                            let yy = y + j;
+                            if (yy < 0) yy = 0;
+                            else if (yy >= h) yy = h - 1;
+                            acc += tmp[(yy * w + x) * 4 + c] * kernel[j + k];
+                        }
+                        out[(y * w + x) * 4 + c] = Math.round(acc);
+                    }
+                }
+            }
+            return out;
+        }
+
+        function clamp(v, a, b) { return Math.min(Math.max(v, a), b); }
+
+        function applyEffects() {
+            updateUI();
+            if (!originalImageData || !blurredClarity || !blurredTexture) return;
+            const w = originalImageData.width;
+            const h = originalImageData.height;
+            const src = originalImageData.data;
+            const out = new Uint8ClampedArray(src.length);
+
+            const cGain = (clarity.value - 100) / 100; // -1..1 (clarity 100 -> 0)
+            const tGain = texture.value / 100; // -1..1
+            const dGain = dehaze.value / 100; // -1..1
+            const grainGain = grain.value / 100; // 0..1
+            const sepiaGain = sepia.value / 100; // 0..1
+            const vGain = vignette.value / 100; // -1..1
+
+            // precompute vignette parameters
+            const cx = w / 2;
+            const cy = h / 2;
+            const maxDist = Math.sqrt(cx*cx + cy*cy);
+
+            for (let i = 0; i < src.length; i += 4) {
+                const idx = i / 4;
+                const x = idx % w;
+                const y = Math.floor(idx / w);
+
+                let r = src[i];
+                let g = src[i+1];
+                let b = src[i+2];
+
+                // Clarity: add mid-frequency detail
+                const br = blurredClarity[i];
+                const bg = blurredClarity[i+1];
+                const bb = blurredClarity[i+2];
+                const dr = r - br;
+                const dg = g - bg;
+                const db = b - bb;
+                r = r + cGain * dr;
+                g = g + cGain * dg;
+                b = b + cGain * db;
+
+                // Texture: high-frequency (original - small blur)
+                const tr = r - blurredTexture[i];
+                const tg = g - blurredTexture[i+1];
+                const tb = b - blurredTexture[i+2];
+                r = r + tGain * tr;
+                g = g + tGain * tb;
+                b = b + tGain * tb;
+
+                // Dehaze: simple global contrast + saturation boost
+                if (dGain !== 0) {
+                    // contrast around 128
+                    const contrastFactor = 1 + dGain * 0.6; // modest
+                    r = (r - 128) * contrastFactor + 128;
+                    g = (g - 128) * contrastFactor + 128;
+                    b = (b - 128) * contrastFactor + 128;
+                    // saturation increase via simple RGB->HSL conversion
+                    let max = Math.max(r,g,b);
+                    let min = Math.min(r,g,b);
+                    let l = (max + min) / 2 / 255;
+                    let s = 0;
+                    if (max !== min) {
+                        const d = (max - min) / 255;
+                        s = d / (1 - Math.abs(2*l - 1));
+                    }
+                    s = clamp(s + dGain * 0.25, 0, 1);
+                    // convert back approx: scale colors towards luminance
+                    const lum = 0.299*r + 0.587*g + 0.114*b;
+                    r = lum + (r - lum) * (1 + dGain * 0.5);
+                    g = lum + (g - lum) * (1 + dGain * 0.5);
+                    b = lum + (b - lum) * (1 + dGain * 0.5);
+                }
+
+                // Grain: applied as overlay later (no per-pixel modification here)
+
+                // Vignette: radial mask (positive -> darken edges; negative -> lighten)
+                if (vGain !== 0) {
+                    const dx = x - cx;
+                    const dy = y - cy;
+                    const dist = Math.sqrt(dx*dx + dy*dy);
+                    const t = dist / maxDist; // 0 center, 1 corner
+                    // mask falls off quadratically
+                    const mask = 1 - vGain * Math.pow(t, 2);
+                    r = r * mask;
+                    g = g * mask;
+                    b = b * mask;
+                }
+
+                // Sepia: blend towards sepia-toned RGB
+                if (sepiaGain > 0) {
+                    const sr = 0.393 * r + 0.769 * g + 0.189 * b;
+                    const sg = 0.349 * r + 0.686 * g + 0.168 * b;
+                    const sb = 0.272 * r + 0.534 * g + 0.131 * b;
+                    r = r * (1 - sepiaGain) + sr * sepiaGain;
+                    g = g * (1 - sepiaGain) + sg * sepiaGain;
+                    b = b * (1 - sepiaGain) + sb * sepiaGain;
+                }
+
+                out[i] = clamp(Math.round(r), 0, 255);
+                out[i+1] = clamp(Math.round(g), 0, 255);
+                out[i+2] = clamp(Math.round(b), 0, 255);
+                out[i+3] = src[i+3];
+            }
+
+            const newImageData = new ImageData(out, w, h);
+            // draw processed small image into procCanvas, then scale up to visible canvas
+            procCtx.putImageData(newImageData, 0, 0);
+            // scale up to main canvas
+            ctx.setTransform(1,0,0,1,0,0);
+            ctx.clearRect(0,0,canvas.width, canvas.height);
+            ctx.drawImage(procCanvas, 0, 0, w, h, 0, 0, canvas.width, canvas.height);
+
+            // apply grain overlay from grainCanvas (scaled)
+            const grainVal = grain.value / 100;
+            if (grainVal > 0 && grainCanvas) {
+                ctx.save();
+                ctx.globalCompositeOperation = 'overlay';
+                ctx.globalAlpha = Math.min(1, grainVal * 0.35);
+                ctx.drawImage(grainCanvas, 0, 0, procWidth, procHeight, 0, 0, canvas.width, canvas.height);
+                ctx.restore();
+            }
+        }
+
+        function updateUI() {
+            valClarity.innerText = clarity.value - 100;
+            valTexture.innerText = texture.value;
+            valDehaze.innerText = dehaze.value;
+            valGrain.innerText = grain.value;
+            valSepia.innerText = sepia.value;
+            valVignette.innerText = vignette.value;
+        }
+
+        function onControlChange() {
+            updateUI();
+            applyEffects();
+        }
+
+        [clarity, texture, dehaze, grain, sepia, vignette].forEach(s => s.addEventListener('input', onControlChange));
+        // proc scale removed; no listener needed
+
+        resetBtn.addEventListener('click', () => {
+            clarity.value = 100;
+            texture.value = 0;
+            dehaze.value = 0;
+            grain.value = 0;
+            sepia.value = 0;
+            vignette.value = 0;
+            updateUI();
+            applyEffects();
+        });
+
+        if (img.complete && img.naturalWidth) {
+            drawSourceToCanvas();
+            applyEffects();
+            updateUI();
+        } else {
+            img.addEventListener('load', () => {
+                drawSourceToCanvas();
+                applyEffects();
+                updateUI();
+            });
+        }
+    </script>
+</body>
+</html>

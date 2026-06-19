@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>색 보정 - 라룸 학습 사이트</title>
+    <link rel="stylesheet" href="common.css">
+    <script src="common.js" defer></script>
+</head>
+<body>
+    <svg style="position:absolute;width:0;height:0;overflow:hidden;" aria-hidden="true">
+        <filter id="color-filter">
+            <feColorMatrix id="color-matrix" type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0" />
+        </filter>
+    </svg>
+
+    <div class="preview-section">
+        <img id="target-image" crossorigin="anonymous" src="https://images.unsplash.com/photo-1501785888041-af3ef285b470?q=80&w=1000&auto=format&fit=crop" alt="보정 프리뷰">
+    </div>
+
+    <div class="control-section">
+        <h2>색 보정</h2>
+
+        <div class="slider-group">
+            <div class="slider-header">
+                <span>색온도 (Temperature)</span>
+                <span id="val-temperature">5500K</span>
+            </div>
+            <div class="slider-desc">켈빈값으로 색온도를 조절합니다. 낮은 값은 더 차가운(파란) 톤, 높은 값은 더 따뜻한(빨간) 톤입니다.</div>
+            <input type="range" id="temperature" min="2500" max="10000" value="5500">
+        </div>
+
+        <div class="slider-group">
+            <div class="slider-header">
+                <span>틴트 (Tint)</span>
+                <span id="val-tint">0</span>
+            </div>
+            <div class="slider-desc">녹색↔마젠타 보정을 위한 틴트 조정입니다.</div>
+            <input type="range" id="tint" min="-50" max="50" value="0">
+        </div>
+
+        <div class="slider-group">
+            <div class="slider-header">
+                <span>채도 (Saturation)</span>
+                <span id="val-saturation">0</span>
+            </div>
+            <div class="slider-desc">색의 강도를 조절합니다.</div>
+            <input type="range" id="saturation" min="0" max="200" value="100">
+        </div>
+
+        <div class="slider-group">
+            <div class="slider-header">
+                <span>색상 (Hue)</span>
+                <span id="val-hue">0</span>
+            </div>
+            <div class="slider-desc">전체 색상을 회전시킵니다.</div>
+            <input type="range" id="hue" min="-180" max="180" value="0">
+        </div>
+
+        <button class="reset-btn" id="reset-btn">초기화 (Reset)</button>
+        <a href="index.html" class="back-link" aria-label="시작화면으로 돌아가기">← 시작화면으로 돌아가기</a>
+    </div>
+
+    <script>
+        const img = document.getElementById('target-image');
+        const temperature = document.getElementById('temperature');
+        const tint = document.getElementById('tint');
+        const saturation = document.getElementById('saturation');
+        const hue = document.getElementById('hue');
+        const colorMatrix = document.getElementById('color-matrix');
+        const resetBtn = document.getElementById('reset-btn');
+
+        const valTemperature = document.getElementById('val-temperature');
+        const valTint = document.getElementById('val-tint');
+        const valSaturation = document.getElementById('val-saturation');
+        const valHue = document.getElementById('val-hue');
+
+        function clamp(value, min, max) {
+            return Math.min(Math.max(value, min), max);
+        }
+
+        function updateFilters() {
+            valTemperature.innerText = `${temperature.value}K`;
+            valTint.innerText = tint.value;
+            valSaturation.innerText = saturation.value - 100;
+            valHue.innerText = hue.value;
+
+            const neutralKelvin = 5500;
+            const tempRatio = (temperature.value - neutralKelvin) / 4500;
+            const kr = clamp(1 + tempRatio * 0.25, 0.7, 1.3);
+            const kg = 1;
+            const kb = clamp(1 - tempRatio * 0.25, 0.7, 1.3);
+
+            const tintRatio = tint.value / 50;
+            const tintGreen = clamp(1 + tintRatio * 0.18, 0.8, 1.2);
+            const tintRedBlue = clamp(1 - tintRatio * 0.08, 0.85, 1.15);
+
+            // color-matrix는 R G B diagonal gains를 설정 (단순화)
+            colorMatrix.setAttribute('values', `${kr * tintRedBlue} 0 0 0 0 0 ${tintGreen} 0 0 0 0 0 ${kb * tintRedBlue} 0 0 0 0 0 1 0`);
+
+            img.style.filter = `url(#color-filter) saturate(${saturation.value}%) hue-rotate(${hue.value}deg)`;
+        }
+
+        [temperature, tint, saturation, hue].forEach(slider => {
+            slider.addEventListener('input', updateFilters);
+        });
+
+        resetBtn.addEventListener('click', () => {
+            temperature.value = 5500;
+            tint.value = 0;
+            saturation.value = 100;
+            hue.value = 0;
+            updateFilters();
+        });
+
+        updateFilters();
+    </script>
+</body>
+</html>

@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>인터랙티브 라이트룸 가이드</title>
+    <link rel="stylesheet" href="common.css">
+    <script src="common.js" defer></script>
+</head>
+<body>
+    <svg style="position:absolute;width:0;height:0;overflow:hidden;" aria-hidden="true">
+        <filter id="temperature-filter">
+            <feColorMatrix id="temperature-matrix" type="matrix" values="1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0" />
+        </filter>
+    </svg>
+
+    <div class="preview-section">
+        <canvas id="preview-canvas" aria-label="보정 프리뷰 캔버스"></canvas>
+        <img id="target-image" crossorigin="anonymous" src="https://images.unsplash.com/photo-1501785888041-af3ef285b470?q=80&w=1000&auto=format&fit=crop" alt="보정 프리뷰" style="display:none;">
+    </div>
+
+    <div class="control-section">
+        <h2>기본 보정 (Basic)</h2>
+
+        <div class="slider-group">
+            <div class="slider-header">
+                <span>노출 (Exposure)</span>
+                <span id="val-brightness">0</span>
+            </div>
+            <div class="slider-desc">이미지 전체 밝기를 조절합니다. 값이 높을수록 더 밝은 사진이 됩니다.</div>
+            <input type="range" id="brightness" min="50" max="150" value="100">
+        </div>
+
+        <div class="slider-group">
+            <div class="slider-header">
+                <span>대비 (Contrast)</span>
+                <span id="val-contrast">0</span>
+            </div>
+            <div class="slider-desc">명암 차이를 키워 화면이 더 선명하게 보이도록 합니다.</div>
+            <input type="range" id="contrast" min="50" max="150" value="100">
+        </div>
+
+        <div class="slider-group">
+            <div class="slider-header">
+                <span>하이라이트 (Highlight)</span>
+                <span id="val-highlight">0</span>
+            </div>
+            <div class="slider-desc">밝은 영역의 밝기만 선택적으로 조정합니다. 음수는 하이라이트 감소, 양수는 증가입니다.</div>
+            <input type="range" id="highlight" min="-100" max="100" value="0">
+        </div>
+
+        <div class="slider-group">
+            <div class="slider-header">
+                <span>쉐도우 (Shadow)</span>
+                <span id="val-shadow">0</span>
+            </div>
+            <div class="slider-desc">어두운 영역의 밝기를 선택적으로 조정합니다. 양수는 밝기 증가, 음수는 감소입니다.</div>
+            <input type="range" id="shadow" min="-100" max="200" value="0">
+        </div>
+
+        <!-- 색 관련 컨트롤은 Color.html로 분리되었습니다 -->
+
+        <button class="reset-btn" id="reset-btn">초기화 (Reset)</button>
+        <a href="index.html" class="back-link" aria-label="시작화면으로 돌아가기">← 시작화면으로 돌아가기</a>
+    </div>
+
+    <script>
+        // DOM 요소 선택
+        const img = document.getElementById('target-image'); // hidden source image
+        const canvas = document.getElementById('preview-canvas');
+        const ctx = canvas.getContext('2d');
+
+        const brightness = document.getElementById('brightness');
+        const contrast = document.getElementById('contrast');
+        const highlight = document.getElementById('highlight');
+        const shadow = document.getElementById('shadow');
+        const resetBtn = document.getElementById('reset-btn');
+
+        // 값 표시 요소
+        const valBrightness = document.getElementById('val-brightness');
+        const valContrast = document.getElementById('val-contrast');
+        const valHighlight = document.getElementById('val-highlight');
+        const valShadow = document.getElementById('val-shadow');
+
+        // 원본 이미지 데이터 저장 (ImageData)
+        let originalImageData = null;
+
+        // 기본 임계값 (0-255)
+        const T_HIGH = 200; // 하이라이트 판단 임계값
+        const T_LOW = 60;   // 쉐도우 판단 임계값
+
+        // 캔버스에 이미지 그리기 (간단한 원본 픽셀 크기 사용)
+        function drawSourceToCanvas() {
+            try {
+                const w = img.naturalWidth;
+                const h = img.naturalHeight;
+                canvas.width = w;
+                canvas.height = h;
+                canvas.style.width = w + 'px';
+                canvas.style.height = h + 'px';
+                ctx.setTransform(1, 0, 0, 1, 0, 0);
+                ctx.drawImage(img, 0, 0, w, h);
+                originalImageData = ctx.getImageData(0, 0, w, h);
+            } catch (e) {
+                console.error("Canvas interaction failed (likely CORS):", e);
+                originalImageData = null;
+                // If it fails, at least draw the image normally so CSS filters can work
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            }
+        }
+
+        // 픽셀 기반 하이라이트/쉐도우 보정
+        function applyHighlightShadow() {
+            // 스타일 필터(노출/대비)는 항상 적용
+            canvas.style.filter = `brightness(${brightness.value}%) contrast(${contrast.value}%)`;
+
+            if (!originalImageData) return;
+
+            const w = originalImageData.width;
+            const h = originalImageData.height;
+            // 복사본 생성
+            const data = new Uint8ClampedArray(originalImageData.data);
+
+            const hGain = (parseFloat(highlight.value) / 100); // -1.0 .. 1.0
+            const sGain = (parseFloat(shadow.value) / 100); // -1.0 .. 2.0
+
+            for (let i = 0; i < data.length; i += 4) {
+                const r = data[i];
+                const g = data[i + 1];
+                const b = data[i + 2];
+
+                const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+
+                let multiplier = 1;
+                if (luminance > T_HIGH) {
+                    multiplier = 1 + hGain; // 하이라이트에 적용
+                } else if (luminance < T_LOW) {
+                    multiplier = 1 + sGain; // 쉐도우에 적용
+                }
+
+                if (multiplier !== 1) {
+                    data[i] = Math.min(255, Math.max(0, Math.round(r * multiplier)));
+                    data[i + 1] = Math.min(255, Math.max(0, Math.round(g * multiplier)));
+                    data[i + 2] = Math.min(255, Math.max(0, Math.round(b * multiplier)));
+                }
+            }
+
+            // 캔버스에 그리기
+            const newImageData = new ImageData(data, w, h);
+            // 해상도/스케일 고려: reset transform and draw at css size
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            // 실제 캔버스 내부 픽셀 크기에 맞춰 putImageData
+            ctx.putImageData(newImageData, 0, 0);
+            // 스타일 필터(노출/대비)는 캔버스 스타일로 적용
+            canvas.style.filter = `brightness(${brightness.value}%) contrast(${contrast.value}%)`;
+        }
+
+        // UI 상태 업데이트
+        function updateUIValues() {
+            valBrightness.innerText = brightness.value - 100;
+            valContrast.innerText = contrast.value - 100;
+            valHighlight.innerText = highlight.value;
+            valShadow.innerText = shadow.value;
+        }
+
+        // 슬라이더 변경 시 처리
+        function onControlsChange() {
+            updateUIValues();
+            // Highlight/Shadow는 원본을 기반으로 재처리
+            applyHighlightShadow();
+        }
+
+        // 이벤트 바인딩
+        [brightness, contrast, highlight, shadow].forEach(el => {
+            el.addEventListener('input', onControlsChange);
+        });
+
+        // 초기화 버튼
+        resetBtn.addEventListener('click', () => {
+            brightness.value = 100;
+            contrast.value = 100;
+            highlight.value = 0;
+            shadow.value = 0;
+            updateUIValues();
+            applyHighlightShadow();
+        });
+
+        // 이미지가 로드되면 캔버스 초기화
+        if (img.complete && img.naturalWidth) {
+            drawSourceToCanvas();
+            applyHighlightShadow();
+            updateUIValues();
+        } else {
+            img.addEventListener('load', () => {
+                drawSourceToCanvas();
+                applyHighlightShadow();
+                updateUIValues();
+            });
+        }
+    </script>
+    <!-- 직접 이동: 모달 제거 -->
+</body>
+</html>
